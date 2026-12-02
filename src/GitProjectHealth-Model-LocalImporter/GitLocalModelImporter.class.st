@@ -61,7 +61,7 @@ GitLocalModelImporter >> connectDiffs: diffs inside: aGPHRepository [
 	"could be refactor for a classic lazy accessor. But maybe this project can also be use for several repository. So to think about later"
 
 	indexedFiles ifNil: [
-			indexedFiles := (aGPHRepository allContainedEntitiesOfType: GLHFile)
+			indexedFiles := (self filesOf: aGPHRepository)
 				                collect: [ :el | el path -> el ]
 				                as: Dictionary ].
 	"reverse order to have a smart rename history"
@@ -147,6 +147,15 @@ GitLocalModelImporter >> fetchMRRemotes: repo [
 		fetchWithCredentials:
 		(IceCredentialsProvider defaultForRemoteUrl: remote url)
 		refSpec: refspecMR
+]
+
+{ #category : #'import - commits' }
+GitLocalModelImporter >> filesOf: aGPHRepository [
+	"Moose 13 renamed #allToScope: to #allContainedEntitiesOfType:, which Moose 12 does not know, and rewrites the senders of the old name when they run. Asking the repository which name it knows keeps this method working on both"
+
+	^ (aGPHRepository respondsTo: #allContainedEntitiesOfType:)
+		  ifTrue: [ aGPHRepository allContainedEntitiesOfType: GLHFile ]
+		  ifFalse: [ aGPHRepository allToScope: GLHFile ]
 ]
 
 { #category : #accessing }

@@ -8,6 +8,15 @@ Class {
 	#category : #'GitLabHealth-Model-Importer-Tests'
 }
 
+{ #category : #testing }
+GLHModelImporterTestResource >> gitlabRefused [
+	"gitlab.com answers 429 Too Many Requests to calls without a token over its limit for one address, which shared CI runners reach"
+
+	^ glhImporter repoApi client response
+		  ifNil: [ false ]
+		  ifNotNil: [ :response | response code = 429 ]
+]
+
 { #category : #setup }
 GLHModelImporterTestResource >> glhImporter [
 
@@ -33,5 +42,8 @@ GLHModelImporterTestResource >> importModel [
 		               withFiles: false;
 		               withCommitDiffs: true.
 
-	glhImporter importGroup: 87194534
+	"a refusal leaves the model partial, and the tests skip themselves"
+	[ glhImporter importGroup: 87194534 ]
+		on: Error
+		do: [ :error | self gitlabRefused ifFalse: [ error pass ] ]
 ]

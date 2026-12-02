@@ -14,6 +14,28 @@ Class {
 	#category : #'GitLabHealth-Model-Analysis-Tests'
 }
 
+{ #category : #testing }
+GitAnalyzerTest >> gitlabRefused [
+	"gitlab.com answers 429 Too Many Requests to calls without a token over its limit for one address, which shared CI runners reach"
+
+	^ glphApi isNotNil and: [
+		  glphApi client response
+			  ifNil: [ false ]
+			  ifNotNil: [ :response | response code = 429 ] ]
+]
+
+{ #category : #running }
+GitAnalyzerTest >> runCase [
+	"setUp and my tests call gitlab.com without a token. When it refuses calls over its limit, a test checks nothing and is skipped"
+
+	[ super runCase ]
+		on: Error , TestFailure
+		do: [ :problem |
+			self gitlabRefused
+				ifTrue: [ self skip: 'gitlab.com refused calls without a token from this address' ]
+				ifFalse: [ problem pass ] ]
+]
+
 { #category : #running }
 GitAnalyzerTest >> setUp [
 
