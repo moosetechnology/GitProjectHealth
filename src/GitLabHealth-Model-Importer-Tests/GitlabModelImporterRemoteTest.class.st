@@ -31,6 +31,19 @@ GitlabModelImporterRemoteTest >> model [
 	^ self class resources first current model
 ]
 
+{ #category : #running }
+GitlabModelImporterRemoteTest >> runCase [
+	"My tests and my resource call gitlab.com without a token. When it refuses calls over its limit, a test checks nothing and is skipped"
+
+	[ super runCase ]
+		on: Error , TestFailure
+		do: [ :problem |
+			(GLHModelImporterTestResource isAlreadyAvailable and: [
+				 GLHModelImporterTestResource current gitlabRefused ])
+				ifTrue: [ self skip: 'gitlab.com refused calls without a token from this address' ]
+				ifFalse: [ problem pass ] ]
+]
+
 { #category : #tests }
 GitlabModelImporterRemoteTest >> testFilterCommitChanges [
 

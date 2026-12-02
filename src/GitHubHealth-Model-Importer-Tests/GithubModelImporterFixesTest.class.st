@@ -648,7 +648,7 @@ GithubModelImporterFixesTest >> testF8CommitReaderKeepsEmailsAndGitAuthorName [
 		equals: '39184695+ClotildeToullec@users.noreply.github.com'.
 	self assert: commit committer_email equals: 'noreply@github.com'.
 	self
-		assert: (commit cacheAt: #gitAuthorName)
+		assert: (commit cacheAt: #gitAuthorName ifAbsent: [ nil ])
 		equals: 'Clotilde Toullec'.
 	self assert: commit author_name equals: 'ClotildeToullec'.
 	self
