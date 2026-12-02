@@ -981,7 +981,7 @@ GithubModelImporter >> importRepositoriesOfGroup: groupResult [
 	pageNumber := 1.
 	('Extract all repositories of ' , groupResult name) recordInfo.
 	reposFound := OrderedCollection new.
-	('Extract commits from ' , reposFound size printString , ' to '
+	('Extract repositories from ' , reposFound size printString , ' to '
 	 , (reposFound size + itemsPerPage) printString) recordInfo.
 	repos := self parseArrayOfProject: (self repoApi organizations
 			        getRepositoriesOfOrganization: groupResult name
@@ -991,7 +991,7 @@ GithubModelImporter >> importRepositoriesOfGroup: groupResult [
 	reposFound addAll: repos.
 	[ repos size = itemsPerPage ] whileTrue: [
 		pageNumber := pageNumber + 1.
-		('Extract commits from ' , reposFound size printString , ' to '
+		('Extract repositories from ' , reposFound size printString , ' to '
 		 , (reposFound size + itemsPerPage) printString) recordInfo.
 		repos := self parseArrayOfProject: (self repoApi organizations
 				        getRepositoriesOfOrganization: groupResult name

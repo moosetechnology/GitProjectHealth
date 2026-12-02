@@ -264,6 +264,26 @@ GithubModelImporterTest >> testParseCommitsResultWithSomeNullValue [
 ]
 
 { #category : #'tests - parsing' }
+GithubModelImporterTest >> testParseGroupResult [
+
+	| group |
+	group := importer parseGroupResult: '{
+  "login": "Evref-BL",
+  "id": 154838549,
+  "url": "https://api.github.com/orgs/Evref-BL",
+  "repos_url": "https://api.github.com/orgs/Evref-BL/repos",
+  "description": "",
+  "name": "Evref - Berger-Levrault",
+  "html_url": "https://github.com/Evref-BL",
+  "type": "Organization"
+}'.
+
+	self assert: group name equals: 'Evref-BL'.
+	self assert: group display_name equals: 'Evref - Berger-Levrault'.
+	self assert: group web_url equals: 'https://github.com/Evref-BL'
+]
+
+{ #category : #'tests - parsing' }
 GithubModelImporterTest >> testParsePipelinesResult [
 
 	| project |
