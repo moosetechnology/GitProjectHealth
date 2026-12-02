@@ -61,17 +61,55 @@ GitLocalModelImporter >> connectDiffs: diffs inside: aGPHRepository [
 	"could be refactor for a classic lazy accessor. But maybe this project can also be use for several repository. So to think about later"
 
 	indexedFiles ifNil: [
-		indexedFiles := (aGPHRepository allToScope: GLHFile)
-			                collect: [ :el | el path -> el ]
-			                as: Dictionary ].
-	diffs do: [ :diff |
-		indexedFiles
-			at: diff new_path
-			ifPresent: [ :gphFile |
-				diff addFile: gphFile.
-				"support for file renaming"
-				indexedFiles at: diff old_path put: gphFile ]
-			ifAbsent: [ "not supported yet" ] ]
+			indexedFiles := (aGPHRepository allContainedEntitiesOfType: GLHFile)
+				                collect: [ :el | el path -> el ]
+				                as: Dictionary ].
+	"reverse order to have a smart rename history"
+	(diffs asOrderedCollection sort: [ :diffA :diffB |
+		 diffA commit committed_date > diffB commit committed_date ]) do: [
+			:diff |
+			indexedFiles
+				at: diff new_path
+				ifPresent: [ :gphFile |
+						diff addFile: gphFile.
+						"support for file renaming"
+						indexedFiles at: diff old_path put: gphFile ]
+				ifAbsent: [ "not supported yet" ] ]
+]
+
+{ #category : #private }
+GitLocalModelImporter >> createCommitFrom: aLGitCommit [
+
+	| commit gitDiff stats parentTree |
+	commit := self glhModel newCommit
+		          id: aLGitCommit name;
+		          title:
+			          (aLGitCommit message lines ifEmpty: [ { '' } ]) first;
+		          message: aLGitCommit message;
+		          created_at: aLGitCommit time asDateAndTime;
+		          committed_date: aLGitCommit time asDateAndTime;
+		          committer_email: aLGitCommit author email;
+		          committer_name: aLGitCommit author name;
+		          authored_date: aLGitCommit time asDateAndTime;
+		          author_email: aLGitCommit author email;
+		          author_name: aLGitCommit author name;
+		          parent_ids:
+			          (aLGitCommit parents collect: [ :parent | parent name ]);
+		          yourself.
+	gitDiff := LGitDiff of: aLGitCommit repository.
+	parentTree := commit parent_ids
+		              ifNotEmpty: [ :parentIds |
+			              (LGitCommit
+				               of: aLGitCommit repository
+				               fromHexString: parentIds anyOne) tree ]
+		              ifEmpty: [ FFIExternalObject null ].
+	gitDiff diffTree: parentTree toTree: aLGitCommit tree.
+	stats := LGitDiffStats of: aLGitCommit repository.
+	gitDiff diff_get_stats: stats diff: gitDiff.
+	commit additions: (stats diff_stats_insertions: stats).
+	commit deletions: (stats diff_stats_deletions: stats).
+	self resolveCreatorOfCommit: commit.
+	^ commit
 ]
 
 { #category : #'private - diffs' }
@@ -87,8 +125,37 @@ GitLocalModelImporter >> createDiffFrom: patch and: delta [
 		glhDiff new_file: true ].
 	delta status = LGitDeltaTypeEnum git_delta_deleted ifTrue: [
 		glhDiff deleted_file: true ].
-	[glhDiff diffString: (patch patchString allButFirstLines: 2).] on: Error do: [ self flag: #'some illegal continuation byte for utf-8 encoding can appears here' ].
+	[ glhDiff diffString: (patch patchString allButFirstLines: 2) ]
+		on: Error
+		do: [
+			self flag:
+				#'some illegal continuation byte for utf-8 encoding can appears here' ].
 	^ glhDiff
+]
+
+{ #category : #operation }
+GitLocalModelImporter >> fetchMRRemotes: repo [
+
+	| refspecMR remote |
+	"But will miss old ones https://stackoverflow.com/a/75139038/5257140"
+	remote := repo allRemotes detect: [ :remote |
+		          remote remoteName = 'origin' ].
+	refspecMR := LGitRefSpec fromString:
+		             '+refs/merge-requests/*/head:refs/remotes/origin/mr/*'.
+	remote fetchSpec: refspecMR.
+	remote
+		fetchWithCredentials:
+		(IceCredentialsProvider defaultForRemoteUrl: remote url)
+		refSpec: refspecMR
+]
+
+{ #category : #accessing }
+GitLocalModelImporter >> gitCommitOf: aGLHCommit [
+
+	^ aGLHCommit cacheAt: #importerOrigin ifAbsentPut: [
+		  LGitCommit
+			  of: (self gitRepositoryOf: aGLHCommit repository)
+			  fromHexString: aGLHCommit id ]
 ]
 
 { #category : #'import - commits' }
@@ -103,67 +170,87 @@ GitLocalModelImporter >> gitRepository [
 GitLocalModelImporter >> gitRepositoryOf: aGLHRepository [
 
 	^ aGLHRepository cacheAt: #localImporterGitReference ifAbsentPut: [
-		(LGitRepository on: (aGLHRepository
-					  cacheAt: #localImporterReference
-					  ifAbsent: [
-						  Error signal: 'Local GLHRepository without importer reference' ]))
-			init;
-			yourself ]
+		  | val |
+		  val := aGLHRepository
+			  cacheAt: #localImporterReference
+			  ifAbsentPut: [ self tryClone: aGLHRepository project ].
+		  val ifNil: [
+			  Error signal: 'Local GLHRepository without importer reference' ].
+
+		  (LGitRepository on:
+				   (aGLHRepository cacheAt: #localImporterReference ifAbsent: [Error signal: 'Local GLHRepository without importer reference']))
+			  init;
+			  yourself ]
 ]
 
 { #category : #'import - branches' }
 GitLocalModelImporter >> importBranchesOfRepository: aGLHRepository [
 
-	| branches headCommit |
+	| branches headCommit addedBranches |
 	headCommit := (self gitRepositoryOf: aGLHRepository) head object.
 	branches := (self gitRepositoryOf: aGLHRepository) allBranches
-		            select: [ :branch | branch isBranch ]
-		            thenCollect: [ :branch |
+		            collect: [ :branch |
 			            GLHBranch new
 				            name: branch gitName;
-				            sha: branch targetId hexString;
+				            sha: branch annotatedCommit id hexString;
 				            yourself ].
-	aGLHRepository branches addAll: branches.
+	addedBranches := aGLHRepository branches
+		                 addAll: branches
+		                 keyedBy: [ :el | el name ].
 	self glhModel addAll: branches keyedBy: [ :el |
 		{
 			el name.
 			el repository } ].
 
 	self withFiles ifTrue: [
-		branches do: [ :branch | self importFilesOfBranch: branch ] ].
+		addedBranches do: [ :branch | self importFilesOfBranch: branch ] ].
 	(self gitRepositoryOf: aGLHRepository) resetHardTo: headCommit.
 
-	^ branches
+	^ addedBranches
 ]
 
 { #category : #'import - commits' }
 GitLocalModelImporter >> importCommit: aLGitCommit [
 
-	| commit |
+	| sha |
+	sha := aLGitCommit name.
 	(self glhModel allWithType: GLHCommit) asOrderedCollection
-		detect: [ :comm | comm id = aLGitCommit name ]
+		detect: [ :comm | comm id = sha ]
 		ifFound: [ :comm | ^ comm ].
-		
-	commit := self glhModel newCommit
-		          id: aLGitCommit name;
-		          message: aLGitCommit message;
-		          committed_date: aLGitCommit time asDateAndTime;
-		          committer_email: aLGitCommit author email;
-		          committer_name: aLGitCommit author name;
-		          authored_date: aLGitCommit time asDateAndTime;
-		          author_email: aLGitCommit author email;
-		          author_name: aLGitCommit author name;
-		          parent_ids:
-			          (aLGitCommit parents collect: [ :parent | parent name ]);
-		          yourself.
-	self resolveCreatorOfCommit: commit.
-	^ commit
+	^ self createCommitFrom: aLGitCommit
+]
+
+{ #category : #private }
+GitLocalModelImporter >> importCommit: aLGitCommit inIndex: aDictionary [
+	"F10. aDictionary maps sha -> the first GLHCommit with that id in the model; it must index the whole model. Commits created here are added to it."
+
+	| sha |
+	sha := aLGitCommit name.
+	^ aDictionary
+		  at: sha
+		  ifAbsent: [
+		  aDictionary at: sha put: (self createCommitFrom: aLGitCommit) ]
+]
+
+{ #category : #'import - commits' }
+GitLocalModelImporter >> importCommit: aCommitID ofProject: aGLHProject [
+
+	| gitCommit commit |
+	gitCommit := LGitCommit
+		             of: (self gitRepositoryOf: aGLHProject repository)
+		             fromHexString: aCommitID.
+
+	commit := self importCommit: gitCommit.
+	^ aGLHProject repository commits add: commit keyedBy: [ :el | el id ]
 ]
 
 { #category : #'import - commits' }
 GitLocalModelImporter >> importCommitsOfProject: aProject since: sinceDate until: untilDate [
 
-	self importCommitsOfRepository: aProject repository since: sinceDate until: untilDate
+	^ self
+		  importCommitsOfRepository: aProject repository
+		  since: sinceDate
+		  until: untilDate
 ]
 
 { #category : #'import - repositories' }
@@ -178,81 +265,83 @@ GitLocalModelImporter >> importCommitsOfRepository: aGLHRepository [
 { #category : #'import - commits' }
 GitLocalModelImporter >> importCommitsOfRepository: aGPHRepository since: sinceDate until: untilDate [
 
-	| revwalk commits alreadyExploredCommit |
-	commits := OrderedCollection new.
-	"to stop when already explored"
-	alreadyExploredCommit := aGPHRepository commits
-		                         collect: [ :commit | commit id ]
-		                         as: Set.
-	(self gitRepositoryOf: aGPHRepository) allBranches
-		select: #isLocal
-		thenDo: [ :branch |
-			| gphBranch shouldContinue lastBranchCommits |
-			gphBranch := (glhModel allWithType: GLHBranch)
-				             detect: [ :gBranch | branch gitName = gBranch name ]
-				             ifNone: [ nil ].
-
-			revwalk := LGitRevwalk of: (self gitRepositoryOf: aGPHRepository).
+	| gitRepository revwalk commits commitsById branchesByName toReturn |
+	commits := Set new.
+	gitRepository := self gitRepositoryOf: aGPHRepository.
+	"index the model once; the first element wins, as detect: did."
+	commitsById := Dictionary new.
+	(self glhModel allWithType: GLHCommit) do: [ :commit |
+			commit id ifNotNil: [ :id |
+				commitsById at: id ifAbsentPut: [ commit ] ] ].
+	branchesByName := Dictionary new.
+	(self glhModel allWithType: GLHBranch) do: [ :gBranch |
+			gBranch name ifNotNil: [ :name |
+				branchesByName at: name ifAbsentPut: [ gBranch ] ] ].
+	gitRepository allBranches do: [ :branch |
+			| gphBranch currentBranchCommit |
+			gphBranch := branchesByName at: branch gitName ifAbsent: [ nil ].
+			revwalk := LGitRevwalk of: gitRepository.
 			revwalk pushReference: branch.
-			lastBranchCommits := nil.
-			shouldContinue := true.
+			currentBranchCommit := nil.
 			[
-			| glhCommit gitCommit |
-			gitCommit := revwalk next.
-			glhCommit := self importCommit: gitCommit.
-
-			lastBranchCommits := glhCommit.
-			commits add: glhCommit.
-			alreadyExploredCommit add: glhCommit id.
-			glhCommit cacheAt: #importerOrigin put: gitCommit.
-
-			gphBranch commits ifEmpty: [ gphBranch addCommit: glhCommit ] ]
+				| glhCommit gitCommit |
+				gitCommit := revwalk next.
+				glhCommit := self importCommit: gitCommit inIndex: commitsById.
+				currentBranchCommit := glhCommit.
+				commits add: glhCommit.
+				glhCommit cacheAt: #importerOrigin put: gitCommit.
+				gphBranch commits ifEmpty: [ gphBranch addCommit: glhCommit ] ]
 				doWhileTrue: [
 					revwalk hasNext and: [
-						lastBranchCommits committed_date > sinceDate and: [
-							(lastBranchCommits parent_ids anySatisfy: [ :id |
-								 alreadyExploredCommit includes: id ]) not ] ] ].
-
-			self chainsCommitsFrom: commits ].
+						currentBranchCommit committed_date > sinceDate ] ] ].
+	"one chaining over the final set equals chaining the cumulative set after every branch."
+	commits ifNotEmpty: [ self chainsCommitsFrom: commits ].
 
 	self withCommitDiffs ifTrue: [
-		| diffs |
-		diffs := commits flatCollect: [ :commit |
-			         self importDiffOfCommit: commit ].
-		self withFiles ifTrue: [
-			self connectDiffs: diffs inside: aGPHRepository ] ].
-
-
-	^ commits
+			| diffs |
+			diffs := commits flatCollect: [ :commit |
+				         self importDiffOfCommit: commit ].
+			self withFiles ifTrue: [
+				self connectDiffs: diffs inside: aGPHRepository ] ].
+	aGPHRepository commits addAll: commits keyedBy: [ :el | el id ].
+	toReturn := self glhModel allWithType: GLHCommit.
+	sinceDate ifNotNil: [
+		toReturn := toReturn select: [ :c | c committed_date > sinceDate ] ].
+	untilDate ifNotNil: [
+		toReturn := toReturn select: [ :c | c committed_date < untilDate ] ].
+	^ toReturn
 ]
 
 { #category : #'import - diffs' }
 GitLocalModelImporter >> importDiffOfCommit: commit [
 
-	| sourceCommit parentCommit gitDiff |
-	sourceCommit := commit
-		                cacheAt: #importerOrigin
-		                ifAbsent: [ Error signal: 'missing importer origin' ].
-	gitDiff := LGitDiff of: sourceCommit repository.
+	| sourceCommit gitDiff |
+	commit diffs ifEmpty: [
+		sourceCommit := self gitCommitOf: commit.
+		gitDiff := LGitDiff of: sourceCommit repository.
 
-	commit parentCommits
-		ifNotEmpty: [
-			parentCommit := commit parentCommits anyOne
-				                cacheAt: #importerOrigin
-				                ifAbsent: [
-				                Error signal: 'missing importer origin' ].
-			gitDiff := gitDiff
-				           diffTree: parentCommit tree
-				           toTree: sourceCommit tree ]
-		ifEmpty: [
-		gitDiff := gitDiff diffTree: FFIExternalObject null toTree: sourceCommit tree ].
+		commit parent_ids
+			ifNotEmpty: [
+				| parentTree |
+				parentTree := commit parent_ids
+					              ifNotEmpty: [ :parentIds |
+						              (LGitCommit
+							               of: sourceCommit repository
+							               fromHexString: parentIds anyOne) tree ]
+					              ifEmpty: [ FFIExternalObject null ].
+				gitDiff := gitDiff diffTree: parentTree toTree: sourceCommit tree ]
+			ifEmpty: [
+				gitDiff := gitDiff
+					           diffTree: FFIExternalObject null
+					           toTree: sourceCommit tree ].
 
-	gitDiff diffFindSimilar.
-	commit diffs: ((1 to: gitDiff numberOfDeltas) collect: [ :idx |
-			 | delta patch |
-			 delta := gitDiff deltas at: idx.
-			 patch := gitDiff patchAt: idx.
-			 self createDiffFrom: patch and: delta ]).
+		gitDiff diffFindSimilar.
+		commit diffs: ((1 to: gitDiff numberOfDeltas) collect: [ :idx |
+				 | delta patch |
+				 delta := gitDiff deltas at: idx.
+				 patch := gitDiff patchAt: idx.
+				 self createDiffFrom: patch and: delta ]) ].
+
 	"changes are added into the model during the import"
 	self withDiffRanges ifTrue: [
 		commit diffs do: [ :diff |
@@ -268,7 +357,7 @@ GitLocalModelImporter >> importFilesOfBranch: aGLHBranch [
 	| gitBranch |
 	gitRepository := self gitRepositoryOf: aGLHBranch repository.
 	gitBranch := gitRepository allBranches detect: [ :branch |
-		             branch shortName = aGLHBranch name ].
+		             branch gitName = aGLHBranch name ].
 
 
 	gitRepository resetHardTo: gitBranch object.
@@ -302,7 +391,7 @@ GitLocalModelImporter >> importLatestCommitsOfProject [
 GitLocalModelImporter >> importLatestCommitsOfProject: aGLHProject [
 	"this importer load based on inner state local git repository"
 
-	self importLatestCommitsOfProject 
+	^ self importLatestCommitsOfProject 
 ]
 
 { #category : #'import - repositories' }
@@ -355,4 +444,29 @@ GitLocalModelImporter >> resolveCreatorOfCommit: aGLHCommit [
 			(self importUserByCommit: aGLHCommit) ].
 
 	^ aGLHCommit commitCreator
+]
+
+{ #category : #operation }
+GitLocalModelImporter >> tryClone: aGLHProject [
+
+	| url clonePath gitUrl repo cloneOptions |
+	aGLHProject ifNil: [ ^ nil ].
+	url := aGLHProject web_url ifNil: [ ^ nil ].
+	clonePath := FileSystem workingDirectory / 'msr' / aGLHProject name.
+	clonePath exists ifTrue: [ ^ clonePath ].
+	clonePath ensureCreateDirectory.
+	gitUrl := url , '.git'.
+	repo := LGitRepository on: clonePath.
+
+	cloneOptions := SystemVersion current major < 12
+		                ifTrue: [
+				                repo cloneOptionsStructureClass
+					                withCredentialsProvider:
+					                (IceCredentialsProvider defaultForRemoteUrl: url) ]
+		                ifFalse: [
+				                LGitCloneOptions withCredentialsProvider:
+					                (IceCredentialsProvider defaultForRemoteUrl: url) ].
+	repo clone: gitUrl options: cloneOptions.
+	self fetchMRRemotes: repo.
+	^ clonePath
 ]
